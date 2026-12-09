@@ -1,0 +1,58 @@
+# DRAFT - goes in the RUNNER repo. Builds today+2 days of reels, uploads YouTube with publishAt, exits.
+# DRAFT - manual runs only (workflow_dispatch). Schedules are commented out.
+name: anshu-daily
+on:
+  # schedule:
+    # - cron: "30 20 * * *"      # 02:00 IST daily (cron is UTC; GitHub may start it 5-30 min late)
+  workflow_dispatch: {}
+concurrency: { group: anshu, cancel-in-progress: false }   # never two builds at once (same rule as the PC)
+jobs:
+  make:
+    timeout-minutes: 340
+    runs-on: ubuntu-latest
+    env:
+      TZ: Asia/Kolkata
+      ANSHU_CLOUD: "1"
+      ANSHU_STATE_DIR: ${{ github.workspace }}/anshu/data
+      ANSHU_SECRET_TELEGRAM: ${{ secrets.ANSHU_SECRET_TELEGRAM }}
+      ANSHU_SECRET_INSTAGRAM: ${{ secrets.ANSHU_SECRET_INSTAGRAM }}
+      ANSHU_SECRET_YOUTUBE: ${{ secrets.ANSHU_SECRET_YOUTUBE }}
+      ANSHU_SECRET_GITHUB: ${{ secrets.ANSHU_SECRET_GITHUB }}
+      ANSHU_AI_KEYS_ENV: ${{ secrets.ANSHU_AI_KEYS_ENV }}
+    steps:
+      # code lives in a PRIVATE repo; this (runner) repo only holds workflows
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.ANSHU_CODE_REPO }}
+          ssh-key: ${{ secrets.ANSHU_CODE_DEPLOY_KEY }}
+          path: anshu
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11", cache: pip, cache-dependency-path: anshu/requirements-cloud.txt }
+      - name: deps
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg rclone fonts-noto-color-emoji >/dev/null
+          pip install -q -r anshu/requirements-cloud.txt
+          python -m playwright install --with-deps chromium
+      - name: rclone config (Google Drive, OAuth token)
+        run: |
+          mkdir -p ~/.config/rclone
+          printf '%s' "${{ secrets.RCLONE_CONF }}" > ~/.config/rclone/rclone.conf
+      - name: pull state + assets from Drive
+        run: |
+          rclone copy gdrive:Anshu/state anshu/data --fast-list
+          rclone copy gdrive:Anshu/assets anshu/data/hub/Assets --fast-list
+          rclone copy gdrive:Anshu/voice anshu/data/reel --include "ref_uj_en_v2.*"
+      - name: cache VoxCPM2 model (4.7 GB, from Hugging Face)
+        uses: actions/cache@v4
+        with: { path: ~/models/VoxCPM2, key: voxcpm2-2.0.3 }
+      - name: download model if not cached
+        run: |
+          test -f ~/models/VoxCPM2/model.safetensors || python -c "from huggingface_hub import snapshot_download as s; s('openbmb/VoxCPM2', local_dir='$HOME/models/VoxCPM2')"
+      - name: make
+        working-directory: anshu
+        env: { ANSHU_VOX_MODEL_DIR: "~/models/VoxCPM2", ANSHU_VOX_DEVICE: cpu, ANSHU_MAX_RUN_S: "19800" }
+        run: python -m cloud.run_daily make
+      - name: push state back to Drive (always, so a failed run still saves progress)
+        if: always()
+        run: |
+          rclone copy anshu/data gdrive:Anshu/state --exclude "hub/**" --exclude "reel/*/page/**" --exclude "*.wav" --fast-list

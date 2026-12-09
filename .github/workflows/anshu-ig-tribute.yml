@@ -1,0 +1,51 @@
+# DRAFT - Instagram fixed-time publish for tribute (21:30 IST). Small job, ~3-5 min.
+# DRAFT - manual runs only (workflow_dispatch). Schedules are commented out.
+name: anshu-ig-tribute
+on:
+  # schedule:
+    # - cron: "0 16 * * *"
+  workflow_dispatch: {}
+concurrency: { group: anshu-ig, cancel-in-progress: false }
+jobs:
+  publish:
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    env:
+      TZ: Asia/Kolkata
+      ANSHU_CLOUD: "1"
+      ANSHU_STATE_DIR: ${{ github.workspace }}/anshu/data
+      ANSHU_SECRET_TELEGRAM: ${{ secrets.ANSHU_SECRET_TELEGRAM }}
+      ANSHU_SECRET_INSTAGRAM: ${{ secrets.ANSHU_SECRET_INSTAGRAM }}
+      ANSHU_SECRET_YOUTUBE: ${{ secrets.ANSHU_SECRET_YOUTUBE }}
+      ANSHU_SECRET_GITHUB: ${{ secrets.ANSHU_SECRET_GITHUB }}
+      ANSHU_AI_KEYS_ENV: ${{ secrets.ANSHU_AI_KEYS_ENV }}
+    steps:
+      # code lives in a PRIVATE repo; this (runner) repo only holds workflows
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.ANSHU_CODE_REPO }}
+          ssh-key: ${{ secrets.ANSHU_CODE_DEPLOY_KEY }}
+          path: anshu
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11", cache: pip, cache-dependency-path: anshu/requirements-cloud.txt }
+      - name: deps
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg rclone fonts-noto-color-emoji >/dev/null
+          pip install -q -r anshu/requirements-cloud.txt
+          python -m playwright install --with-deps chromium
+      - name: rclone config (Google Drive, OAuth token)
+        run: |
+          mkdir -p ~/.config/rclone
+          printf '%s' "${{ secrets.RCLONE_CONF }}" > ~/.config/rclone/rclone.conf
+      - name: pull state + assets from Drive
+        run: |
+          rclone copy gdrive:Anshu/state anshu/data --fast-list
+          rclone copy gdrive:Anshu/assets anshu/data/hub/Assets --fast-list
+          rclone copy gdrive:Anshu/voice anshu/data/reel --include "ref_uj_en_v2.*"
+      - name: publish
+        working-directory: anshu
+        run: python -m cloud.run_daily publish_ig tribute
+      - name: push state back to Drive (always, so a failed run still saves progress)
+        if: always()
+        run: |
+          rclone copy anshu/data gdrive:Anshu/state --exclude "hub/**" --exclude "reel/*/page/**" --exclude "*.wav" --fast-list
