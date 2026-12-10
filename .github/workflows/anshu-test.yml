@@ -11,7 +11,7 @@ on:
 concurrency: { group: anshu, cancel-in-progress: false }
 jobs:
   test:
-    timeout-minutes: 300
+    timeout-minutes: 170
     runs-on: ubuntu-latest
     env:
       TZ: Asia/Kolkata
@@ -45,7 +45,8 @@ jobs:
       - name: pull state + assets + voice from Drive
         run: |
           rclone copy gdrive:Anshu/state anshu/data --fast-list --transfers 8
-          rclone copy gdrive:Anshu/assets anshu/data/hub/Assets --fast-list --transfers 8
+          rclone copyto gdrive:Anshu/pack/assets_pack.tar /tmp/assets_pack.tar --drive-chunk-size 64M
+          mkdir -p anshu/data/hub/Assets && tar -xf /tmp/assets_pack.tar -C anshu/data/hub/Assets && rm /tmp/assets_pack.tar
           rclone copy gdrive:Anshu/voice anshu/data/reel --include "ref_uj_en_v2.*"
           du -sh anshu/data anshu/data/hub/Assets; ls -la anshu/data/reel
       - name: cache models (VoxCPM2 + Whisper)
@@ -70,7 +71,21 @@ jobs:
           du -sh /home/runner/models/VoxCPM2 /home/runner/hf
       - name: make (test, make-only)
         working-directory: anshu
-        run: python -m cloud.run_daily test "${{ inputs.preset }}"
+        env:
+          ANSHU_PROGRESS_LOG: /tmp/anshu_progress.log
+          ANSHU_CAPTURE_WORKERS: "4"
+        run: |
+          touch /tmp/anshu_progress.log
+          mkdir -p data/logs
+          # live view for the owner's agent: push progress + engine events to Drive every 30 s
+          ( while true; do
+              { echo "== $(date -u +%T)Z"; tail -n 40 /tmp/anshu_progress.log; } > /tmp/live_progress.txt 2>/dev/null
+              grep -v httpx data/logs/anshu.jsonl 2>/dev/null | tail -n 60 | cut -c1-400 > /tmp/live_events.txt
+              rclone copyto /tmp/live_progress.txt gdrive:Anshu/test_out/live/progress.txt 2>/dev/null
+              rclone copyto /tmp/live_events.txt gdrive:Anshu/test_out/live/events.txt 2>/dev/null
+              sleep 30
+            done ) &
+          timeout --signal=INT 6600 python -u -m cloud.run_daily test "${{ inputs.preset }}"
       - name: engine log tail
         if: always()
         working-directory: anshu
