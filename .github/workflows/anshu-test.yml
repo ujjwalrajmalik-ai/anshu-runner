@@ -11,7 +11,7 @@ on:
 concurrency: { group: anshu, cancel-in-progress: false }
 jobs:
   test:
-    timeout-minutes: 170
+    timeout-minutes: 355
     runs-on: ubuntu-latest
     env:
       TZ: Asia/Kolkata
@@ -83,9 +83,17 @@ jobs:
               grep -v httpx data/logs/anshu.jsonl 2>/dev/null | tail -n 60 | cut -c1-400 > /tmp/live_events.txt
               rclone copyto /tmp/live_progress.txt gdrive:Anshu/test_out/live/progress.txt 2>/dev/null
               rclone copyto /tmp/live_events.txt gdrive:Anshu/test_out/live/events.txt 2>/dev/null
+              if [ ! -f /tmp/jobdir_done ] && grep -q "capture start" /tmp/anshu_progress.log 2>/dev/null; then
+                J=$(ls -d data/reel/*/page 2>/dev/null | head -1)
+                if [ -n "$J" ]; then
+                  D=$(basename $(dirname "$J"))
+                  tar -cf /tmp/jobdir.tar --exclude=reel_segments -C data/reel "$D" 2>/dev/null
+                  rclone copyto /tmp/jobdir.tar gdrive:Anshu/test_out/jobdir.tar 2>/dev/null && touch /tmp/jobdir_done
+                fi
+              fi
               sleep 30
             done ) &
-          timeout --signal=INT 6600 python -u -m cloud.run_daily test "${{ inputs.preset }}"
+          timeout --signal=INT 19200 python -u -m cloud.run_daily test "${{ inputs.preset }}"
       - name: engine log tail
         if: always()
         working-directory: anshu
