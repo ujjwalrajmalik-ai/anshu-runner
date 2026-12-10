@@ -35,9 +35,11 @@ jobs:
           pip install -q -r anshu/requirements-cloud.txt
           python -m playwright install --with-deps chromium
       - name: rclone config (Google Drive, OAuth token)
+        env: { RCLONE_CONF: "${{ secrets.RCLONE_CONF }}" }
         run: |
           mkdir -p ~/.config/rclone
-          printf '%s' "${{ secrets.RCLONE_CONF }}" > ~/.config/rclone/rclone.conf
+          printf '%s\n' "$RCLONE_CONF" > ~/.config/rclone/rclone.conf
+          chmod 600 ~/.config/rclone/rclone.conf
       - name: pull state + assets from Drive
         run: |
           rclone copy gdrive:Anshu/state anshu/data --fast-list

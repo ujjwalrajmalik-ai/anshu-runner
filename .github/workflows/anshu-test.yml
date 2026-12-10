@@ -1,0 +1,89 @@
+# Make-only TEST: builds ONE reel for the chosen preset, no Telegram/YouTube/Instagram, no state written back.
+# Manual runs only (workflow_dispatch). The finished MP4 is uploaded as an artifact and to Drive Anshu/test_out/.
+name: anshu-test
+on:
+  workflow_dispatch:
+    inputs:
+      preset:
+        description: "github_enhanced | github | tribute | news"
+        required: true
+        default: github_enhanced
+concurrency: { group: anshu, cancel-in-progress: false }
+jobs:
+  test:
+    timeout-minutes: 300
+    runs-on: ubuntu-latest
+    env:
+      TZ: Asia/Kolkata
+      ANSHU_CLOUD: "1"
+      PYTHONUNBUFFERED: "1"
+      ANSHU_AI_KEYS_ENV: ${{ secrets.ANSHU_AI_KEYS_ENV }}
+      ANSHU_VOX_MODEL_DIR: /home/runner/models/VoxCPM2
+      ANSHU_VOX_DEVICE: cpu
+      ANSHU_TEST_OUT: ${{ github.workspace }}/test_out
+      HF_HOME: /home/runner/hf
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.ANSHU_CODE_REPO }}
+          ssh-key: ${{ secrets.ANSHU_CODE_DEPLOY_KEY }}
+          path: anshu
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.13", cache: pip, cache-dependency-path: anshu/requirements-cloud.txt }
+      - name: deps
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg rclone fonts-noto-color-emoji fonts-dejavu-core >/dev/null
+          pip install -q -r anshu/requirements-cloud.txt
+          python -m playwright install --with-deps chromium
+          nproc; free -g; df -h / | tail -1
+      - name: rclone config (Google Drive)
+        env: { RCLONE_CONF: "${{ secrets.RCLONE_CONF }}" }
+        run: |
+          mkdir -p ~/.config/rclone
+          printf '%s\n' "$RCLONE_CONF" > ~/.config/rclone/rclone.conf
+          chmod 600 ~/.config/rclone/rclone.conf
+      - name: pull state + assets + voice from Drive
+        run: |
+          rclone copy gdrive:Anshu/state anshu/data --fast-list --transfers 8
+          rclone copy gdrive:Anshu/assets anshu/data/hub/Assets --fast-list --transfers 8
+          rclone copy gdrive:Anshu/voice anshu/data/reel --include "ref_uj_en_v2.*"
+          du -sh anshu/data anshu/data/hub/Assets; ls -la anshu/data/reel
+      - name: cache models (VoxCPM2 + Whisper)
+        uses: actions/cache@v4
+        with:
+          path: |
+            /home/runner/models/VoxCPM2
+            /home/runner/hf
+          key: models-voxcpm2-2.0.3-whisper-turbo-v1
+      - name: download models if not cached
+        run: |
+          python - <<'PY'
+          import os
+          from huggingface_hub import snapshot_download
+          d = os.environ["ANSHU_VOX_MODEL_DIR"]
+          if not os.path.isfile(os.path.join(d, "config.json")):
+              snapshot_download("openbmb/VoxCPM2", local_dir=d)
+          from faster_whisper import WhisperModel
+          WhisperModel("large-v3-turbo", device="cpu", compute_type="int8")
+          print("models ready")
+          PY
+          du -sh /home/runner/models/VoxCPM2 /home/runner/hf
+      - name: make (test, make-only)
+        working-directory: anshu
+        run: python -m cloud.run_daily test "${{ inputs.preset }}"
+      - name: engine log tail
+        if: always()
+        working-directory: anshu
+        run: |
+          tail -n 120 data/logs/anshu.jsonl 2>/dev/null | cut -c1-600 || true
+      - name: upload MP4 artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-${{ inputs.preset }}
+          path: test_out/
+          if-no-files-found: warn
+          retention-days: 7
+      - name: copy MP4 to Drive Anshu/test_out
+        if: success()
+        run: rclone copy test_out gdrive:Anshu/test_out
